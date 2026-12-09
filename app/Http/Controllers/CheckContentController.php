@@ -250,10 +250,10 @@ class CheckContentController extends Controller
             $lower = strtolower($content);
             $isDefensive = preg_match('/(never share|don\'t share|do not share|don\'t enter|do not enter).{0,25}otp/i', $lower) === 1;
 
-            $hasUrgency = (bool) preg_match('/\b(urgent|immediately|immediate|action required|24 hours|12 hours|within \d+ hours|right away|as soon as possible|suspicious activity|unusual activity|to avoid|final warning)\b/i', $lower);
-            $hasCreds = !$isDefensive && (bool) preg_match('/\b(password|verify your account|verify account|account recovery|recovery page|submit your personal information|personal information|personal details|login credentials|confirm your identity|verify your identity|update your details|update your address|incomplete delivery address|pin number|bank details|card number|cvv|security code)\b/i', $lower);
+            $hasUrgency = (bool) preg_match('/\b(urgent|immediately|immediate|action required|24 hours|12 hours|within \d+ hours|right away|as soon as possible|suspicious activity|unusual activity|to avoid|final warning|offer expires|before the offer expires|randomly selected|congratulations)\b/i', $lower);
+            $hasCreds = !$isDefensive && (bool) preg_match('/\b(password|verify your account|verify account|account recovery|recovery page|submit your personal information|personal information|personal details|login credentials|confirm your identity|verify your identity|update your details|update your address|incomplete delivery address|pin number|bank account details|bank account|bank details|valid id|complete name|card number|cvv|security code)\b/i', $lower);
             $hasThreat = (bool) preg_match('/\b(temporarily restricted|restricted|suspended|permanent suspension|suspension|account will be|on hold|currently on hold|locked|deactivated|terminated|unauthorized|revoked|penalty)\b/i', $lower);
-            $hasFee = (bool) preg_match('/\b(redelivery fee|pay a small|pay a fee|processing fee|customs fee|clearance fee|shipping fee|settle payment|settle fee|unpaid fee)\b/i', $lower);
+            $hasFee = (bool) preg_match('/\b(redelivery fee|pay a small|pay a fee|processing fee|customs fee|clearance fee|shipping fee|settle payment|settle fee|unpaid fee|claim your reward|claim your prize|receive your prize|promotional giveaway|you won)\b/i', $lower);
             $isFreeSender = str_contains($lower, 'gmail.com') || str_contains($lower, 'yahoo.com');
 
             // Inspect any embedded link thoroughly rather than flagging every link automatically

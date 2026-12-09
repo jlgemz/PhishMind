@@ -39,6 +39,8 @@ def get_email_representative_samples():
         "Subject: Final Warning: Payroll Direct Deposit Update\n\nYour payroll account has been locked pending verification. Submit your bank details and personal information right away to prevent payment termination.",
         "Subject: Customs Clearance Notice\n\nYour shipment is detained at customs due to unpaid duties. Pay a small clearance fee and confirm your personal details to release your package.",
         "Subject: Urgent IT Helpdesk Reset\n\nYour campus email account is scheduled for deactivation today. Confirm your login credentials and password immediately to keep your mailbox active.",
+        "Subject: Congratulations! You Won ₱50,000\n\nFrom: rewards@claim-prize.example.net\n\nMessage:\n\nCongratulations!\n\nYou have been randomly selected as the winner of our ₱50,000 promotional giveaway.\n\nTo receive your prize, send your complete name, mobile number, bank account details, and a copy of your valid ID.\n\nClaim your reward before the offer expires!",
+        "Subject: Promotional Giveaway Winner Notification\n\nFrom: promo@prize-winner-notice.net\n\nCongratulations! You were randomly selected to receive a cash prize. Reply with your full name, valid ID, and bank account details to claim your reward before the offer expires.",
     ]
     for s in phish_no_link * 25:
         samples.append((s, 1))

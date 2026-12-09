@@ -79,13 +79,17 @@ class FeatureExtractor:
             'avoid permanent', 'to avoid', 'to prevent', 'to continue receiving',
             'failure to', 'act now', 'take action', 'as soon as possible',
             'right away', 'currently on hold', 'on hold', 'incomplete delivery',
-            'redelivery', 'account recovery'
+            'redelivery', 'account recovery', 'before the offer expires',
+            'offer expires', 'expires soon', 'claim before', 'limited offer',
+            'congratulations', 'randomly selected'
         ]
         self.sensitive_keywords = [
             'social security', 'ssn', 'date of birth', 'dob', 'cvv',
             'card number', 'expiry date', 'online banking password',
             'pin', 'mother\'s maiden', 'passport', 'personal information',
-            'personal details', 'banking details', 'bank details'
+            'personal details', 'banking details', 'bank details',
+            'bank account details', 'bank account', 'valid id',
+            'complete name', 'mobile number'
         ]
         self.credential_phrases = [
             'enter your password', 'verify your password', 'banking password',
@@ -105,6 +109,9 @@ class FeatureExtractor:
             'pin number', 'enter your pin', 'send your pin', 'mpin',
             'enter your otp', 'send your otp', 'share your otp', 'provide your otp',
             'security code', 'account number', 'bank details', 'banking details',
+            'bank account details', 'bank account', 'valid id', 'government id',
+            'copy of your valid id', 'copy of your id', 'photo id',
+            'complete name', 'mobile number', 'send your complete name',
             'social security', 'ssn', 'date of birth', 'dob', 'mother\'s maiden', 'passport'
         ]
         self.fee_payment_phrases = [
@@ -112,7 +119,10 @@ class FeatureExtractor:
             'small fee', 'processing fee', 'customs fee', 'clearance fee',
             'delivery fee', 'shipping fee', 'settle fee', 'settle the fee',
             'settle payment', 'unpaid fee', 'unpaid penalty', 'unpaid fine',
-            'tax refund', 'claim your prize', 'claim prize', 'claim your reward'
+            'tax refund', 'claim your prize', 'claim prize', 'claim your reward',
+            'receive your prize', 'promotional giveaway', 'cash prize',
+            'you won', 'you have won', 'randomly selected', 'winner of',
+            'prize money', 'gift card', 'wire transfer'
         ]
         self.sms_phishing_keywords = [
             "win", "winner", "won", "prize", "claim", "reward", "free",
