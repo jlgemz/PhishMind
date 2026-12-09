@@ -98,7 +98,7 @@
                     </div>
                     <div>
                         <span class="text-slate-400 block">Evaluation Mode:</span>
-                        <span class="font-semibold text-slate-700">Feature Extraction (39 Features)</span>
+                        <span class="font-semibold text-slate-700">Feature &amp; Wording Extraction</span>
                     </div>
                     <div>
                         <span class="text-slate-400 block">Attribution Method:</span>

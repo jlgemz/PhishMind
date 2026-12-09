@@ -29,7 +29,7 @@ def _load_groq_api_key():
     return None
 
 GROQ_API_KEY = _load_groq_api_key()
-GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
 
 raw_host = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11501")
 if not raw_host.startswith("http://") and not raw_host.startswith("https://"):
@@ -145,7 +145,7 @@ def _call_groq_api(prompt: str, json_mode: bool = True) -> dict | str | None:
                 {"role": "user", "content": prompt}
             ],
             "temperature": 0.25,
-            "max_tokens": 600
+            "max_tokens": 1500
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
@@ -276,44 +276,74 @@ CRITICAL RULES:
     return _fallback_adaptive_feedback(feedback_payload)
 
 
+def _format_matched_wordings(wordings: dict) -> str:
+    """Formats detected wording cues into plain text for LLM & fallback explanations."""
+    if not isinstance(wordings, dict):
+        return "- None explicitly flagged"
+    lines = []
+    if wordings.get("credential_requests"):
+        lines.append("- Requests for personal information, verification, or credentials: " + ", ".join(f'"{w}"' for w in wordings["credential_requests"]))
+    if wordings.get("payment_or_fee_lures"):
+        lines.append("- Payment or fee demands: " + ", ".join(f'"{w}"' for w in wordings["payment_or_fee_lures"]))
+    if wordings.get("threats_or_restrictions"):
+        lines.append("- Account restriction, hold, or suspension threats: " + ", ".join(f'"{w}"' for w in wordings["threats_or_restrictions"]))
+    if wordings.get("urgency_cues"):
+        lines.append("- Urgency or pressure phrasing: " + ", ".join(f'"{w}"' for w in wordings["urgency_cues"]))
+    if wordings.get("is_defensive_advisory"):
+        lines.append("- Contains defensive security wording advising the user NOT to share OTP/codes")
+    return "\n".join(lines) if lines else "- No deceptive wording lures detected"
+
+
 def generate_explanation_and_recommendation(feedback_payload: dict) -> dict:
     """
-    Generates plain-language explanation (simple words, zero numbers) AND
-    modality-specific cybersecurity recommendations for Check Content (/analyze).
+    Generates plain-language explanation (simple words, zero numbers) analyzing the exact
+    wordings & intent AND modality-specific cybersecurity recommendations for Check Content (/analyze).
     """
     content = feedback_payload.get("content", "")
     modality = feedback_payload.get("modality", "content")
     verdict = "Phishing" if feedback_payload.get("ml_prediction") == 1 else "Legitimate"
     is_phish = (feedback_payload.get("ml_prediction") == 1)
+    is_sms = "sms" in modality.lower() or "message" in modality.lower()
 
     indicators_str = _format_indicators_no_numbers(feedback_payload.get("verified_risk_indicators", []))
+    wordings_str = _format_matched_wordings(feedback_payload.get("matched_wordings", {}))
+
+    language_note = (
+        "- Note: The message may be written in English or Taglish/Filipino (such as 'i-verify', 'na-restrict', 'naka-hold', 'magbayad', 'impormasyon'). Analyze the actual intent of Taglish wording accurately and explain in clear English."
+        if is_sms
+        else "- Analyze the English wording and intent thoroughly."
+    )
 
     prompt = f"""You are a friendly cybersecurity educator explaining content analysis to a regular user in plain language.
 
 [ANALYZED CONTENT]
 Modality: {modality}
 Content:
-\"\"\"{content[:400]}\"\"\"
+\"\"\"{content[:500]}\"\"\"
 
 [VERDICT & EVIDENCE]
 Classification: {verdict}
-Observed Signals:
+Observed Model Signals:
 {indicators_str}
+Detected Wording Cues:
+{wordings_str}
 
 Respond ONLY with a valid JSON object in this exact format:
 {{
-  "explanation": "A simple, non-technical plain-language explanation of why this was identified as {verdict.lower()}.",
+  "explanation": "A simple, non-technical plain-language explanation referencing the specific wordings and phrases in the {modality} that explain WHY it was classified as {verdict.lower()}.",
   "recommendation": "2-3 bulleted cybersecurity steps specifically tailored to handle {modality} phishing threats."
 }}
 
 CRITICAL INSTRUCTIONS:
-1. ONLY SIMPLE WORDS AND ZERO NUMBERS: Explain entirely in simple words. DO NOT INCLUDE ANY NUMBERS, percentages, scores, decimal values, counts, or statistical weights anywhere in the explanation.
-2. MODALITY-SPECIFIC CYBERSECURITY RECOMMENDATION:
+1. ANALYZE THE WORDINGS CLEARLY: Explain specifically which words or phrases make this message suspicious (for example: claiming an account is restricted or on hold, asking to submit personal information, demanding a redelivery fee, pressuring immediate verification, or using an unverified recovery page) OR why the wording is safe even if it happens to share a normal link.
+{language_note}
+2. ONLY SIMPLE WORDS AND ZERO NUMBERS: Explain entirely in simple words. DO NOT INCLUDE ANY NUMBERS, percentages, scores, decimal values, counts, or statistical weights anywhere in the explanation.
+3. MODALITY-SPECIFIC CYBERSECURITY RECOMMENDATION:
    - If {modality} is URL / Web: Focus on inspecting the browser address bar for subtle misspellings or odd extensions, avoiding entering passwords on unverified sites, and typing trusted addresses directly.
-   - If {modality} is Email: Focus on checking sender email headers, not opening unexpected attachments, and forwarding suspicious emails to IT security.
-   - If {modality} is SMS: Focus on never tapping links in unsolicited text messages, never sharing OTPs or banking codes, and reporting smishing to carrier spam (7726).
+   - If {modality} is Email: Focus on checking sender email headers, not opening unexpected attachments, verifying unexpected account or delivery claims independently, and forwarding suspicious emails to IT security.
+   - If {modality} is SMS: Focus on never tapping unsolicited text links, never sharing personal details/OTPs or paying unexpected redelivery fees over SMS, reporting smishing to carrier spam (7726), and verifying directly in the official mobile app.
    Format with bullet points (•).
-3. NO AI BRANDING: Never include any branding or labels like [GROQ AI] or model names."""
+4. NO AI BRANDING: Never include any branding or labels like [GROQ AI] or model names."""
 
     groq_res = _call_groq_api(prompt, json_mode=True)
     if isinstance(groq_res, dict) and "explanation" in groq_res:
@@ -405,17 +435,49 @@ def _fallback_adaptive_feedback(payload: dict) -> dict:
 def _fallback_plain_explanation(payload: dict) -> str:
     is_phish = (payload.get('ml_prediction') == 1) or (payload.get('ground_truth') == 1)
     modality = payload.get('modality', 'content')
+    wordings = payload.get('matched_wordings', {}) or {}
+    feats = payload.get('features', {}) or {}
 
     if is_phish:
+        reasons = []
+        if wordings.get("threats_or_restrictions"):
+            cues = ", ".join(f'"{w}"' for w in wordings["threats_or_restrictions"][:2])
+            reasons.append(f"it uses threatening or restrictive wording ({cues}) to create fear of losing access")
+        if wordings.get("credential_requests"):
+            cues = ", ".join(f'"{w}"' for w in wordings["credential_requests"][:2])
+            reasons.append(f"it asks you to submit personal information or verify your account ({cues})")
+        if wordings.get("payment_or_fee_lures"):
+            cues = ", ".join(f'"{w}"' for w in wordings["payment_or_fee_lures"][:2])
+            reasons.append(f"it pressures you to pay an unexpected fee ({cues})")
+        if wordings.get("urgency_cues"):
+            cues = ", ".join(f'"{w}"' for w in wordings["urgency_cues"][:2])
+            reasons.append(f"it pushes urgent compliance ({cues})")
+        if feats.get("has_brand_spoofing") == 1:
+            reasons.append("it directs to a lookalike or unverified web address impersonating a trusted brand")
+        elif feats.get("has_suspicious_tld") == 1:
+            reasons.append("it points to a high-risk domain extension")
+
+        if reasons:
+            joined = "; ".join(reasons)
+            return (
+                f"This {modality} is flagged as phishing because {joined}. "
+                f"Attackers use this kind of deceptive wording to rush people into handing over personal information, login details, or money."
+            )
+
         return (
             f"This {modality} was identified as suspicious because it displays warning signs commonly found in phishing scams. "
             f"The message attempts to create artificial urgency, directs you to an unverified destination, or requests sensitive details under false pretenses. "
             f"Always treat unexpected requests with extreme caution."
         )
     else:
+        if feats.get("email_has_urls") == 1:
+            return (
+                f"Even though this {modality} includes a web link, the overall wording appears safe and informational. "
+                f"It does not pressure you with account suspension threats, ask for sensitive personal information, or demand unexpected fees."
+            )
         return (
-            f"This {modality} appears legitimate based on standard communication patterns. "
-            f"It does not contain suspicious redirection links, credential harvesting lures, or alarming pressure tactics. "
+            f"This {modality} appears legitimate based on its wording and communication patterns. "
+            f"It does not contain coercive account restriction threats, requests for personal information or passwords, or unexpected payment demands. "
             f"Even so, always remain attentive before sharing any private information."
         )
 

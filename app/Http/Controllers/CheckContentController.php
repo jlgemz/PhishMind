@@ -63,7 +63,7 @@ class CheckContentController extends Controller
         $engine = 'Random Forest Model';
 
         try {
-            $response = Http::timeout(3)->post("{$mlUrl}/predict", [
+            $response = Http::timeout(20)->post("{$mlUrl}/predict", [
                 'content'  => $content,
                 'modality' => $type,
             ]);
@@ -248,48 +248,88 @@ class CheckContentController extends Controller
             }
         } elseif ($type === 'email') {
             $lower = strtolower($content);
-            $hasUrgency = str_contains($lower, 'urgent') || str_contains($lower, 'suspended') || str_contains($lower, 'action required') || str_contains($lower, '24 hours');
-            $hasCreds = str_contains($lower, 'password') || str_contains($lower, 'verify your') || str_contains($lower, 'login') || str_contains($lower, 'credentials');
-            $hasLinks = str_contains($lower, 'http://') || str_contains($lower, 'https://');
+            $isDefensive = preg_match('/(never share|don\'t share|do not share|don\'t enter|do not enter).{0,25}otp/i', $lower) === 1;
+
+            $hasUrgency = (bool) preg_match('/\b(urgent|immediately|immediate|action required|24 hours|12 hours|within \d+ hours|right away|as soon as possible|suspicious activity|unusual activity|to avoid|final warning)\b/i', $lower);
+            $hasCreds = !$isDefensive && (bool) preg_match('/\b(password|verify your account|verify account|account recovery|recovery page|submit your personal information|personal information|personal details|login credentials|confirm your identity|verify your identity|update your details|update your address|incomplete delivery address|pin number|bank details|card number|cvv|security code)\b/i', $lower);
+            $hasThreat = (bool) preg_match('/\b(temporarily restricted|restricted|suspended|permanent suspension|suspension|account will be|on hold|currently on hold|locked|deactivated|terminated|unauthorized|revoked|penalty)\b/i', $lower);
+            $hasFee = (bool) preg_match('/\b(redelivery fee|pay a small|pay a fee|processing fee|customs fee|clearance fee|shipping fee|settle payment|settle fee|unpaid fee)\b/i', $lower);
             $isFreeSender = str_contains($lower, 'gmail.com') || str_contains($lower, 'yahoo.com');
 
-            $score = ($hasUrgency ? 1 : 0) + ($hasCreds ? 1 : 0) + ($hasLinks ? 1 : 0) + ($isFreeSender ? 1 : 0);
-            $isPhishing = ($score >= 2);
-            $confidence = $isPhishing ? 0.78 : 0.72;
+            // Inspect any embedded link thoroughly rather than flagging every link automatically
+            $hasSuspiciousLink = false;
+            if (preg_match_all('#https?://[^\s<>"\']+#i', $content, $urlMatches)) {
+                $detector = app(\App\Services\PhishingDetectorService::class);
+                foreach ($urlMatches[0] as $foundUrl) {
+                    $uRes = $detector->analyzeURL(rtrim($foundUrl, '.,;:!?)"\''));
+                    if (($uRes['status'] ?? '') === 'dangerous' || ($uRes['confidence_score'] ?? 0) >= 60) {
+                        $hasSuspiciousLink = true;
+                        break;
+                    }
+                }
+            }
 
-            if ($hasUrgency) $indicators[] = ['feature' => 'Urgency & Pressure Language Score', 'value' => '+0.25', 'type' => 'risk'];
-            if ($hasCreds) $indicators[] = ['feature' => 'Requests Passwords, PINs, or Credentials', 'value' => '+0.30', 'type' => 'risk'];
-            if ($isFreeSender) $indicators[] = ['feature' => 'Sent from Free Webmail Service', 'value' => '+0.20', 'type' => 'risk'];
-            if ($hasLinks) $indicators[] = ['feature' => 'Embedded Hyperlinks Present', 'value' => '+0.15', 'type' => 'risk'];
+            $score = ($hasUrgency ? 1 : 0) + ($hasCreds ? 2 : 0) + ($hasThreat ? 2 : 0) + ($hasFee ? 2 : 0) + ($isFreeSender ? 1 : 0) + ($hasSuspiciousLink ? 2 : 0);
+            $isPhishing = ($score >= 3);
+            $confidence = $isPhishing ? min(0.95, 0.72 + ($score * 0.04)) : 0.78;
+
+            if ($hasCreds) $indicators[] = ['feature' => 'Requests Sensitive Info, Passwords, or Account Recovery', 'value' => '+0.32', 'type' => 'risk'];
+            if ($hasThreat) $indicators[] = ['feature' => 'Threatening, Hold, or Restriction Language', 'value' => '+0.28', 'type' => 'risk'];
+            if ($hasFee) $indicators[] = ['feature' => 'Requests Payment, Redelivery Fee, or Financial Charge', 'value' => '+0.26', 'type' => 'risk'];
+            if ($hasUrgency) $indicators[] = ['feature' => 'Urgency & Pressure Wording Score', 'value' => '+0.22', 'type' => 'risk'];
+            if ($isFreeSender) $indicators[] = ['feature' => 'Sent from Free Webmail Service', 'value' => '+0.18', 'type' => 'risk'];
+            if ($hasSuspiciousLink) $indicators[] = ['feature' => 'High-Risk Embedded Hyperlink Detected', 'value' => '+0.25', 'type' => 'risk'];
 
             if (empty($indicators)) {
-                $indicators[] = ['feature' => 'Email Subject Line Length', 'value' => '-0.20', 'type' => 'safety'];
+                $indicators[] = ['feature' => 'No Credential or Info Harvesting Request', 'value' => '-0.24', 'type' => 'safety'];
                 $indicators[] = ['feature' => 'Standard Email Correspondence Format', 'value' => '-0.25', 'type' => 'safety'];
             }
         } else {
-            // SMS Modality
+            // SMS / Messages Modality (English + Taglish wording analysis; links evaluated thoroughly, never auto-flagged)
             $lower = strtolower($content);
-            $hasUrgency = str_contains($lower, 'urgent') || str_contains($lower, 'suspended') || str_contains($lower, 'blocked') || str_contains($lower, 'immediately');
-            $hasLink = str_contains($lower, 'http') || str_contains($lower, 'www.') || str_contains($lower, '.xyz') || str_contains($lower, '.top');
-            $hasThreat = str_contains($lower, 'account will be') || str_contains($lower, 'warning') || str_contains($lower, 'penalty');
+            $isDefensive = (bool) preg_match('/(never share|don\'t share|do not share|don\'t enter|do not enter|huwag ibigay|huwag i-share|ignore this message|if you didn\'t request)/i', $lower);
 
-            $score = ($hasUrgency ? 1 : 0) + ($hasLink ? 1 : 0) + ($hasThreat ? 1 : 0);
-            $isPhishing = ($score >= 2);
-            $confidence = $isPhishing ? 0.82 : 0.75;
+            $hasUrgency = (bool) preg_match('/\b(urgent|immediately|immediate|agad|agarang|ngayon din|kaagad|suspicious activity|kahina-hinala|kahina-hinalang|upang maiwasan|para maiwasan|bago tuluyang|to avoid|within \d+ hours|act now)\b/i', $lower);
+            $hasCreds = !$isDefensive && (bool) preg_match('/(verify your account|verify account|account recovery|recovery page|submit your personal information|personal information|personal details|incomplete delivery address|confirm your identity|verify your identity|enter your otp|enter your pin|i-verify|iverify|mag-verify|i-confirm|i-submit|isubmit|i-update|ipasa ang|ilagay ang|ibigay ang|personal na impormasyon|impormasyon|iyong detalye|kulang ang address|kulang ang delivery)/i', $lower);
+            $hasThreat = (bool) preg_match('/(temporarily restricted|restricted|permanent suspension|permanently suspended|suspended|suspension|on hold|currently on hold|blocked|locked|na-restrict|narestrict|pansamantalang|sinuspinde|suspendido|ma-suspend|masuspend|naka-hold|na-hold|ma-block|na-block|ma-lock|ma-deactivate)/i', $lower);
+            $hasFee = (bool) preg_match('/(redelivery fee|pay a small|pay a fee|processing fee|clearance fee|customs fee|magbayad ng|bayaran ang|maliit na fee|nanalo ka|kunin ang premyo|claim your prize)/i', $lower);
 
-            if ($hasUrgency) $indicators[] = ['feature' => 'Urgent Call-to-Action Language', 'value' => '+0.30', 'type' => 'risk'];
-            if ($hasLink) $indicators[] = ['feature' => 'Contains Embedded Web Link', 'value' => '+0.28', 'type' => 'risk'];
-            if ($hasThreat) $indicators[] = ['feature' => 'Account Suspension / Threatening Language', 'value' => '+0.22', 'type' => 'risk'];
+            $hasSuspiciousLink = false;
+            if (preg_match_all('#(?:https?://[^\s<>"\']+|www\.[^\s<>"\']+)#i', $content, $urlMatches)) {
+                $detector = app(\App\Services\PhishingDetectorService::class);
+                foreach ($urlMatches[0] as $foundUrl) {
+                    $uRes = $detector->analyzeURL(rtrim($foundUrl, '.,;:!?)"\''));
+                    if (($uRes['status'] ?? '') === 'dangerous' || ($uRes['confidence_score'] ?? 0) >= 60) {
+                        $hasSuspiciousLink = true;
+                        break;
+                    }
+                }
+            }
+
+            $score = ($hasUrgency ? 1 : 0) + ($hasCreds ? 2 : 0) + ($hasThreat ? 2 : 0) + ($hasFee ? 2 : 0) + ($hasSuspiciousLink ? 2 : 0);
+            $isPhishing = ($score >= 3);
+            $confidence = $isPhishing ? min(0.95, 0.74 + ($score * 0.04)) : 0.80;
+
+            if ($hasCreds) $indicators[] = ['feature' => 'Requests Sensitive Info, Account Recovery, or Credentials', 'value' => '+0.34', 'type' => 'risk'];
+            if ($hasThreat) $indicators[] = ['feature' => 'Account Restriction, Hold, or Suspension Threat', 'value' => '+0.30', 'type' => 'risk'];
+            if ($hasFee) $indicators[] = ['feature' => 'Requests Payment, Redelivery Fee, or Financial Charge', 'value' => '+0.28', 'type' => 'risk'];
+            if ($hasUrgency) $indicators[] = ['feature' => 'Urgent Call-to-Action & Pressure Wording', 'value' => '+0.24', 'type' => 'risk'];
+            if ($hasSuspiciousLink) $indicators[] = ['feature' => 'High-Risk Embedded Web Link Detected', 'value' => '+0.26', 'type' => 'risk'];
 
             if (empty($indicators)) {
-                $indicators[] = ['feature' => 'Standard Filipino Advisory Format', 'value' => '-0.30', 'type' => 'safety'];
-                $indicators[] = ['feature' => 'No Suspicious Redirection Links', 'value' => '-0.25', 'type' => 'safety'];
+                $indicators[] = ['feature' => 'No Deceptive Wording or Info Harvesting Signals', 'value' => '-0.30', 'type' => 'safety'];
+                $indicators[] = ['feature' => 'Standard Filipino / English Messaging Pattern', 'value' => '-0.25', 'type' => 'safety'];
             }
         }
 
-        $exp = $isPhishing
-            ? "This {$type} was identified as suspicious because it displays warning signs commonly found in phishing scams. The message attempts to create artificial urgency, directs you to an unverified destination, or requests sensitive details under false pretenses. Always treat unexpected requests with extreme caution."
-            : "This {$type} appears legitimate based on standard communication patterns. It does not contain suspicious redirection links, credential harvesting lures, or alarming pressure tactics. Even so, always remain attentive before sharing any private information.";
+        if ($isPhishing && !empty($indicators)) {
+            $reasons = array_map(fn($ind) => strtolower($ind['feature']), array_slice($indicators, 0, 3));
+            $exp = "This {$type} was classified as phishing based on its wording: " . implode(', ', $reasons) . ". Attackers use restrictive threats, unexpected fees, or urgent account recovery claims to pressure users into sharing personal details.";
+        } else {
+            $exp = $isPhishing
+                ? "This {$type} was identified as suspicious because it displays warning signs commonly found in phishing scams. The message attempts to create artificial urgency, directs you to an unverified destination, or requests sensitive details under false pretenses."
+                : "This {$type} appears legitimate based on its overall wording and communication patterns. It does not threaten account restriction, demand unexpected fees, or pressure you to submit sensitive personal details.";
+        }
 
         if ($type === 'sms') {
             $rec = $isPhishing

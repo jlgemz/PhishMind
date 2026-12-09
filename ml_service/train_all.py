@@ -10,6 +10,9 @@ if BASE_DIR not in sys.path:
 
 from model import PhishingMLModel
 from feature_extractor import FeatureExtractor
+from train_url_csv import train_url_model
+from train_email import train_email_model, get_email_representative_samples
+from train_sms import train_sms_model, get_sms_representative_samples
 
 def train_master_model():
     print(f"\n{'='*60}\n🧠 TRAINING MASTER MULTI-MODAL RANDOM FOREST MODEL\n{'='*60}")
@@ -136,30 +139,33 @@ def train_master_model():
     print("👉 Collecting Email training samples...")
     email_samples = []
 
-    # 2a. email_dataset.csv
+    # 2a. email_dataset.csv (skip duplicate PM_SMS_ rows if present)
     email_file = os.path.join(BASE_DIR, "email_dataset.csv")
     if os.path.exists(email_file):
         try:
             df_email = pd.read_csv(email_file, on_bad_lines='skip')
             df_email.columns = [str(c).strip().lower() for c in df_email.columns]
+            if 'record_id' in df_email.columns:
+                df_email = df_email[~df_email['record_id'].astype(str).str.startswith('PM_SMS_')]
             label_col = 'final_label' if 'final_label' in df_email.columns else 'label'
             msg_col = 'cleaned_message' if 'cleaned_message' in df_email.columns else 'original_message'
 
-            if msg_col in df_email.columns and label_col in df_email.columns:
+            if len(df_email) > 0 and msg_col in df_email.columns and label_col in df_email.columns:
                 df_email = df_email.dropna(subset=[msg_col, label_col])
                 df_email[label_col] = df_email[label_col].astype(str).str.strip().str.lower()
                 e_phish = df_email[df_email[label_col].isin(['1', 'phishing', 'smishing', 'spam'])]
                 e_legit = df_email[df_email[label_col].isin(['0', 'legitimate', 'ham', 'benign'])]
 
                 target_count = min(len(e_phish), 1000)
-                e_phish_sample = e_phish.sample(n=target_count, random_state=42) if len(e_phish) > target_count else e_phish
-                e_legit_sample = e_legit.sample(n=target_count, random_state=42) if len(e_legit) > target_count else e_legit
+                if target_count > 0:
+                    e_phish_sample = e_phish.sample(n=target_count, random_state=42) if len(e_phish) > target_count else e_phish
+                    e_legit_sample = e_legit.sample(n=target_count, random_state=42) if len(e_legit) > target_count else e_legit
 
-                for _, r in e_legit_sample.iterrows():
-                    email_samples.append((str(r[msg_col]), 0))
-                for _, r in e_phish_sample.iterrows():
-                    email_samples.append((str(r[msg_col]), 1))
-                print(f"   + email_dataset.csv: {len(e_legit_sample)} legit, {len(e_phish_sample)} phish")
+                    for _, r in e_legit_sample.iterrows():
+                        email_samples.append((str(r[msg_col]), 0))
+                    for _, r in e_phish_sample.iterrows():
+                        email_samples.append((str(r[msg_col]), 1))
+                    print(f"   + email_dataset.csv: {len(e_legit_sample)} legit, {len(e_phish_sample)} phish")
         except Exception as e:
             print(f"   ⚠️ email_dataset.csv error: {e}")
 
@@ -179,35 +185,8 @@ def train_master_model():
         except Exception as e:
             print(f"   ⚠️ PhishMind_Email_dict.csv error: {e}")
 
-    # 2c. Authentic institutional, academic notices and university announcements (Legitimate, label = 0)
-    academic_legit_emails = [
-        "Dear Students,\n\nPlease be informed that the midterm examinations will begin on November 25, 2026.\n\nStudents are advised to review their respective subject schedules and prepare the necessary examination materials.\n\nFor questions or concerns, kindly contact your department office during regular working hours.\n\nThank you.\n\nOffice of Academic Affairs",
-        "Dear Students,\n\nPlease be advised that final examinations for the current semester will take place from December 15 to December 20, 2026. Ensure all clearance requirements are submitted to the registrar before the examination week.\n\nBest regards,\nOffice of the University Registrar",
-        "Dear Campus Community,\n\nIn view of the approaching typhoon, classes and university administrative operations are suspended tomorrow. Please stay indoors, remain safe, and monitor official campus channels for updates.\n\nOffice of Student Affairs",
-        "Dear Students,\n\nAcademic advising for the upcoming semester is now open. Please schedule an appointment with your designated faculty advisor during consulting hours to finalize your course enrollment.\n\nCollege of Computer Studies",
-        "Dear Students and Faculty,\n\nThe University Main Library will operate on extended hours during the midterm examination period to accommodate student study groups. Quiet study rooms and computer terminals are available.\n\nUniversity Library Services",
-        "Dear Graduating Class,\n\nPlease ensure that your graduation clearance forms are completed and submitted to your respective department heads by the end of this month. For questions, visit the student records office.\n\nRegistrar's Office",
-        "Dear Students,\n\nThis is a friendly reminder that the deadline for the second installment of tuition fees is on the 30th of this month. Payments may be settled at the university cashier or designated partner banks.\n\nFinance Department",
-        "Subject: Midterm Examination Guidelines\n\nDear Students,\n\nPlease find the examination room assignments posted on your department bulletin boards. Make sure to bring your student ID and required testing materials.\n\nAcademic Evaluation Committee",
-        "Subject: Faculty Consultation Hours Update\n\nDear Students,\n\nStarting this week, faculty consultation hours for Computer Science courses will be held every Tuesday and Thursday from 2:00 PM to 5:00 PM in Room 304.\n\nDepartment of Information Technology",
-        "Dear Student Body,\n\nThe annual university career fair will be held next Friday at the campus auditorium. Local and international partner employers will be conducting on-site interviews.\n\nCareer Placement Office",
-        "Dear Students,\n\nPlease check your student portal for your preliminary grades. If you have any inquiries regarding your grade computation, kindly coordinate directly with your subject instructor.\n\nDean's Office",
-        "Subject: Campus Health and Wellness Week\n\nDear All,\n\nWe invite all students and staff to participate in the upcoming Health and Wellness seminar series starting Monday at the gymnasium.\n\nUniversity Health Services"
-    ]
-    # Multiply to ensure solid representation across decision tree splits
-    for email_text in academic_legit_emails * 10:
-        email_samples.append((email_text, 0))
-
-    # 2d. Representative Phishing Emails (urgent credential theft, fake IT alerts, label = 1)
-    phishing_credential_emails = [
-        "Urgent: Your account will be closed within 24 hours. Verify your password and login credentials now: https://fake-bank-auth.com",
-        "Subject: Urgent Security Notice - Account Suspension\n\nDear Customer,\n\nYour account has been flagged for unauthorized activity and will be deactivated immediately. To prevent account closure, verify your password and identity here: https://security-update-portal.com/verify\n\nIT Support",
-        "Subject: Password Expiry Notification\n\nYour Microsoft 365 password expires today. Keep your current password by verifying your credentials at: https://outlook-auth-verify.xyz/login\n\nSystem Administrator",
-        "Subject: Immediate Action Required: Payroll Discrepancy\n\nWe detected an issue processing your monthly salary direct deposit. Please update your banking credentials and card details immediately: https://payroll-update-support.online/auth",
-        "Subject: Account Warning: Unusual Sign-In Detected\n\nSomeone attempted to access your online banking from an unknown device. Verify your credentials and confirm your account now: https://bank-verify-alert.net/security",
-    ]
-    for email_text in phishing_credential_emails * 15:
-        email_samples.append((email_text, 1))
+    # 2c & 2d. Balanced 4-Quadrant English-only Email samples
+    email_samples.extend(get_email_representative_samples())
 
     # Extract Email features
     for text, lbl in email_samples:
@@ -283,17 +262,8 @@ def train_master_model():
         except Exception as e:
             print(f"   ⚠️ tagalog-sms.csv error: {e}")
 
-    # 3d. Representative Phishing SMS / Smishing lures (label = 1)
-    phishing_sms_samples = [
-        "ALERT: Your bank account has been suspended. Verify your identity now: https://secure-bank.xyz/verify",
-        "BDO Alert: Your online banking account has been temporarily blocked due to irregular login attempts. Unlock now: https://bdo-security-online.xyz/reactivate",
-        "GCash Notice: Your wallet has been placed on hold due to SIM card unverified status. Verify your details within 12 hours: https://gcash-verify-user.top/wallet",
-        "Maya Advisory: Your account requires mandatory security update. Failure to update will result in account closure. Click here: https://maya-auth-update.club",
-        "DHL Express: Your delivery parcel #938210 is detained at customs clearance. Settle fee or update address: https://dhl-express-track.info/fee",
-        "Security Alert: We detected an unrecognized device login to your mobile banking. If this was not you, cancel transaction: https://security-cancel-auth.net",
-    ]
-    for sms_text in phishing_sms_samples * 15:
-        sms_samples.append((sms_text, 1))
+    # 3d. Balanced 4-Quadrant English + Taglish SMS samples
+    sms_samples.extend(get_sms_representative_samples())
 
     # Extract SMS features
     for text, lbl in sms_samples:
@@ -326,6 +296,11 @@ def train_master_model():
     out_path = os.path.join(BASE_DIR, "phishing_model.pkl")
     model.save_model(out_path)
     print(f"✅ Master Multi-Modal model saved to: {out_path}")
+
+    # Also build dedicated modality models so each modality stays clean and isolated
+    train_url_model()
+    train_email_model()
+    train_sms_model()
 
 if __name__ == "__main__":
     try:

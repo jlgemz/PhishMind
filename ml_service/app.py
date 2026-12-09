@@ -42,11 +42,13 @@ EMAIL_FEATURES = {
     'email_url_count', 'email_has_attachments', 'email_urgency_score',
     'sender_is_free_email', 'has_credential_request',
     'sender_domain_mismatch', 'has_threatening_language',
+    'has_payment_or_fee_lure',
 }
 
 SMS_FEATURES = {
     'email_body_length', 'email_urgency_score', 'has_credential_request',
-    'has_threatening_language', 'digit_ratio', 'has_suspicious_keyword',
+    'has_threatening_language', 'has_payment_or_fee_lure',
+    'digit_ratio', 'has_suspicious_keyword',
     'has_ip', 'email_has_urls', 'email_url_count',
 }
 
@@ -78,11 +80,12 @@ def get_modality_display_name(feature_key: str, modality: str) -> str:
     if 'sms' in mod or 'message' in mod or 'social' in mod:
         sms_labels = {
             'email_body_length': 'SMS Message Character Length',
-            'email_urgency_score': 'Urgent Call-to-Action Language',
-            'has_credential_request': 'Requests Sensitive Credentials / PIN',
-            'has_threatening_language': 'Account Suspension / Threatening Language',
-            'digit_ratio': 'Digit & Keyword Density',
-            'has_suspicious_keyword': 'Security Alert & Promo Keywords',
+            'email_urgency_score': 'Urgent Call-to-Action & Pressure Wording',
+            'has_credential_request': 'Requests Sensitive Info, Account Recovery, or Credentials',
+            'has_threatening_language': 'Account Restriction, Hold, or Suspension Threat',
+            'has_payment_or_fee_lure': 'Requests Payment, Redelivery Fee, or Financial Charge',
+            'digit_ratio': 'Digit & Wording Risk Density',
+            'has_suspicious_keyword': 'Suspicious Phishing / Lure Wording',
             'has_ip': 'Direct IP Address Host in Link',
             'email_has_urls': 'Contains Embedded Web Link',
             'email_url_count': 'Count of Embedded Links',
@@ -104,11 +107,12 @@ def get_modality_display_name(feature_key: str, modality: str) -> str:
             'email_has_urls': 'Embedded Hyperlinks Present',
             'email_url_count': 'Count of Embedded Hyperlinks',
             'email_has_attachments': 'File Attachment Mention or References',
-            'email_urgency_score': 'Urgency & Pressure Language Score',
+            'email_urgency_score': 'Urgency & Pressure Wording Score',
             'sender_is_free_email': 'Sent from Free Webmail Service',
-            'has_credential_request': 'Requests Passwords, PINs, or Credentials',
+            'has_credential_request': 'Requests Sensitive Info, Passwords, or Account Recovery',
             'sender_domain_mismatch': 'Free Sender Claiming Institutional Brand',
-            'has_threatening_language': 'Threatening or Coercive Language',
+            'has_threatening_language': 'Threatening, Hold, or Restriction Language',
+            'has_payment_or_fee_lure': 'Requests Payment, Redelivery Fee, or Financial Charge',
             'has_suspicious_tld': 'High-Risk Domain Extension (TLD) in Link',
             'has_brand_spoofing': 'Brand Lookalike / Impersonation in Link',
             'is_shortened_url': 'Shortened URL Redirection Service',
@@ -150,14 +154,46 @@ def get_modality_display_name(feature_key: str, modality: str) -> str:
 
 app = FastAPI()
 model = PhishingMLModel()
+modality_models = {}
 extractor = FeatureExtractor()
 
-try:
-    model.load_model(os.path.join(BASE_DIR, "phishing_model.pkl"))
-    model.feature_names = extractor.get_feature_names()
-    print(f"✅ Model loaded. n_features_in_ = {model.model.n_features_in_}")
-except Exception as e:
-    print(f"⚠️ Error loading model: {e}")
+def _load_all_models():
+    global model, modality_models
+    master_path = os.path.join(BASE_DIR, "phishing_model.pkl")
+    if os.path.exists(master_path):
+        try:
+            model.load_model(master_path)
+            if not model.feature_names:
+                model.feature_names = extractor.get_feature_names()
+            print(f"✅ Master model loaded. n_features_in_ = {model.model.n_features_in_}")
+        except Exception as e:
+            print(f"⚠️ Error loading master model: {e}")
+
+    for mod_key, fname in [("url", "phishing_url_model.pkl"), ("email", "phishing_email_model.pkl"), ("sms", "phishing_sms_model.pkl")]:
+        fpath = os.path.join(BASE_DIR, fname)
+        if os.path.exists(fpath):
+            try:
+                m = PhishingMLModel()
+                m.load_model(fpath)
+                if not m.feature_names:
+                    m.feature_names = extractor.get_feature_names()
+                modality_models[mod_key] = m
+                print(f"✅ Loaded {mod_key.upper()} model ({fname}). n_features_in_ = {m.model.n_features_in_}")
+            except Exception as e:
+                print(f"⚠️ Error loading {fname}: {e}")
+
+_load_all_models()
+
+
+def get_model_for_modality(modality: str) -> PhishingMLModel:
+    mod = (modality or "").lower()
+    if "sms" in mod or "message" in mod or "social" in mod:
+        return modality_models.get("sms") or model
+    elif "email" in mod:
+        return modality_models.get("email") or model
+    elif "url" in mod or "web" in mod:
+        return modality_models.get("url") or model
+    return model
 
 
 DATASET_FILES = {
@@ -169,14 +205,15 @@ DATASET_FILES = {
 
 @app.get("/")
 def read_root():
-    return {"status": "online", "model_loaded": model.model is not None}
+    loaded = model.model is not None or bool(modality_models)
+    return {"status": "online", "model_loaded": loaded, "modalities_loaded": list(modality_models.keys())}
 
 
 @app.get("/health")
 def health():
-    if model.model is None:
+    if model.model is None and not modality_models:
         raise HTTPException(status_code=503, detail="Model not loaded")
-    return {"status": "healthy", "model_loaded": True}
+    return {"status": "healthy", "model_loaded": True, "modalities_loaded": list(modality_models.keys())}
 
 
 @app.post("/admin/upload-dataset")
@@ -220,9 +257,7 @@ async def upload_dataset(
 
 
 def _reload_model():
-    global model
-    model.load_model(os.path.join(BASE_DIR, "phishing_model.pkl"))
-    model.feature_names = extractor.get_feature_names()
+    _load_all_models()
 
 
 @app.post("/admin/train-url")
@@ -299,13 +334,15 @@ async def predict_content(req: PredictRequest):
             "recommendation": "Please verify your input formatting (e.g., ensure URLs include a valid domain or IP address, or provide sufficient message text) and try again."
         }
 
-    is_sms = 'sms' in modality
+    is_sms = 'sms' in modality or 'message' in modality
     is_email = 'email' in modality and not is_sms
 
+    active_model = get_model_for_modality(modality)
     features_dict = extractor.extract_features(content, is_email=is_email, is_sms=is_sms)
-    feature_vector = [features_dict.get(f, 0) for f in model.feature_names]
+    matched_wordings = extractor.extract_matched_wordings(content, is_email=is_email, is_sms=is_sms)
+    feature_vector = [features_dict.get(f, 0) for f in active_model.feature_names]
 
-    ml_result = model.predict_with_shap(feature_vector)
+    ml_result = active_model.predict_with_shap(feature_vector)
     prediction = int(ml_result["prediction"])
     confidence = float(ml_result["confidence"])
     probabilities = ml_result.get("probabilities", {
@@ -382,13 +419,15 @@ async def predict_content(req: PredictRequest):
         )
 
     feedback_payload = {
-        "content": raw_content,
+        "content": content,
         "modality": modality.upper(),
         "ml_prediction": prediction,
         "ml_confidence": round(confidence * 100, 1),
         "student_decision": prediction,
         "student_agrees_with_model": True,
         "verified_risk_indicators": [{"plain_name": i["feature"], "contribution": i["value"]} for i in shap_indicators],
+        "matched_wordings": matched_wordings,
+        "features": features_dict,
         "misconceptions": [],
         "targeted_practice": ["Review sender and domain carefully."],
     }
@@ -435,12 +474,16 @@ async def adaptive_evaluate(req: AdaptiveRequest):
     is_email = "email" in sc_type_lower and not is_sms
     modality_str = "SMS" if is_sms else ("Email" if is_email else "URL")
 
+    active_model = get_model_for_modality(modality_str)
     features_dict = extractor.extract_features(
         req.url, is_email=is_email, is_sms=is_sms
     )
-    feature_vector = [features_dict.get(f, 0) for f in model.feature_names]
+    matched_wordings = extractor.extract_matched_wordings(
+        req.url, is_email=is_email, is_sms=is_sms
+    )
+    feature_vector = [features_dict.get(f, 0) for f in active_model.feature_names]
 
-    ml_result = model.predict_with_shap(feature_vector)
+    ml_result = active_model.predict_with_shap(feature_vector)
     ml_prediction = int(ml_result["prediction"])
     ml_confidence = float(ml_result["confidence"])
 
@@ -500,6 +543,8 @@ async def adaptive_evaluate(req: AdaptiveRequest):
         "student_reasoning": req.student_reasoning,
         "student_agrees_with_model": is_correct,
         "verified_risk_indicators": shap_llm,
+        "matched_wordings": matched_wordings,
+        "features": features_dict,
     }
 
     adaptive_fb = generate_adaptive_feedback(feedback_payload)

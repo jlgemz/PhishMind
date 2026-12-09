@@ -85,15 +85,16 @@ def train_url_model():
     y = np.array(labels)
     print(f"📊 Generated {len(X)} samples (Phishing: {int(y.sum())}, Legitimate: {len(y) - int(y.sum())})")
 
-    print("🧠 Training Random Forest...")
+    print("🧠 Training URL Random Forest...")
     model = PhishingMLModel()
     model.feature_names = extractor.get_feature_names()
     metrics = model.train(X, y)
-    print(f"📈 Accuracy: {metrics['accuracy']:.4f}")
+    print(f"📈 URL Accuracy: {metrics['accuracy']:.4f}")
 
-    out_path = os.path.join(BASE_DIR, "phishing_model.pkl")
+    out_path = os.path.join(BASE_DIR, "phishing_url_model.pkl")
     model.save_model(out_path)
-    print(f"✅ Model saved to: {out_path}")
+    print(f"✅ URL Model saved to: {out_path}")
+    return out_path
 
 if __name__ == "__main__":
     try:
